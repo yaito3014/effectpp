@@ -145,6 +145,14 @@ template<class H, class... Ops, class C>
 inline constexpr bool handles_all_v<H, operation_list<Ops...>, C> =
     ((resumption_clause<H, Ops, C> || awaitable_clause<H, Ops> || direct_clause<H, Ops>) && ...);
 
+template<class Declared>
+struct declared_effects {};
+
+template<class... Effs>
+struct declared_effects<effect_list<Effs...>> {
+  using type = type_list<Effs...>;
+};
+
 template<class H, class Ops>
 struct requirements {};
 
@@ -152,6 +160,10 @@ template<class H>
 struct requirements<H, operation_list<>> {
   using type = type_list<>;
 };
+
+template<class H>
+  requires requires { typename H::requirements; }
+struct requirements<H, operation_list<>> : declared_effects<typename H::requirements> {};
 
 template<class H, class Op, class... Ops>
 struct requirements<H, operation_list<Op, Ops...>> : requirements<H, operation_list<Ops...>> {};

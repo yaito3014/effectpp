@@ -14,6 +14,9 @@ namespace yk::effectpp {
 template<class... Ops>
 struct operation_list {};
 
+template<class... Effs>
+struct effect_list {};
+
 namespace detail {
 
 template<class Ops, class Op>

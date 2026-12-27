@@ -36,7 +36,10 @@ These are settled. Reopen one only with a new argument or evidence.
   transfers to the frame that drives the handler.
 - Handlers are installed one effect at a time: `handle<E>` removes `E` from the
   row and adds the effects the handler itself performs. Those are the rows of
-  the clauses that return an `eff`.
+  the clauses that return an `eff`, plus the `effect_list` a handler names as
+  its member type `requirements`. A resumption clause returns the result type
+  of `handle`, so its effects cannot be read from its signature and have to
+  be declared.
 - The surface follows Emela where it does not conflict with the above: an
   effect is an interface listing its operations, a handler is a class that
   implements all of them, and its constructor and destructor bracket the

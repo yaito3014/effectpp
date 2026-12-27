@@ -118,8 +118,25 @@ struct to_optional {
   }
 };
 
+struct announcing_counting {
+  using requirements = effect_list<logger>;
+
+  template<class C>
+  C operator()(counter::next, resumption<int, C> k) const
+  {
+    co_yield logger::info{"asked"};
+    co_return co_await std::move(k).resume(7);
+  }
+};
+
 struct wrong_awaited_result {
   eff<std::string> operator()(counter::next) const { co_return std::string{}; }
+};
+
+struct malformed_requirements {
+  using requirements = logger;
+
+  int operator()(counter::next) const { return 0; }
 };
 
 struct destruction_flag {
@@ -220,6 +237,21 @@ TEST_CASE("aborting from inside an awaited clause destroys the computation that 
   bool destroyed = false;
   CHECK(run(handle<failure>(handle<counter>(take_holding(destroyed), failing_counting{}), to_optional{})) == std::nullopt);
   CHECK(destroyed);
+}
+
+TEST_CASE("a handler declares the effects its resumption clauses perform")
+{
+  STATIC_REQUIRE(std::same_as<decltype(handle<counter>(take_two(), announcing_counting{})), eff<int, logger>>);
+
+  std::vector<std::string> lines;
+  CHECK(run(handle<logger>(handle<counter>(take_two(), announcing_counting{}), vector_logger{&lines})) == 77);
+  CHECK(lines == std::vector<std::string>{"asked", "asked"});
+}
+
+TEST_CASE("declared requirements must be an effect_list")
+{
+  STATIC_REQUIRE(handler_for<announcing_counting, counter, eff<int, counter>>);
+  STATIC_REQUIRE_FALSE(handler_for<malformed_requirements, counter, eff<int, counter>>);
 }
 
 TEST_CASE("an awaited clause must produce the result of its operation")
