@@ -3,5 +3,6 @@
 
 #include <yk/effectpp/eff.hpp>
 #include <yk/effectpp/effect.hpp>
+#include <yk/effectpp/state.hpp>
 
 #endif  // YK_EFFECTPP_HPP
