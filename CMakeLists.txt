@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(yk-effectpp VERSION 0.1.0 LANGUAGES CXX)
+project(yk_effectpp VERSION 0.1.0 LANGUAGES CXX)
 
 add_library(yk_effectpp INTERFACE)
 add_library(yk_effectpp::yk_effectpp ALIAS yk_effectpp)
