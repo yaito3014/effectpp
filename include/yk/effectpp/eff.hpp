@@ -6,7 +6,10 @@
 
 #include <concepts>
 #include <coroutine>
+#include <cstddef>
 #include <exception>
+#include <functional>
+#include <memory>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -75,19 +78,67 @@ public:
   {
   }
 
-  [[nodiscard]] bool await_ready() const noexcept { return true; }
-  void await_suspend(std::coroutine_handle<>) const noexcept {}
-  typename Op::result_type await_resume() { return handler_->template perform<Op>(std::move(operation_)); }
+  [[nodiscard]] bool await_ready() const noexcept { return !handler_->template suspends<Op>(); }
+
+  [[nodiscard]] std::coroutine_handle<> await_suspend(std::coroutine_handle<> const performer) noexcept
+  {
+    return handler_->template suspend<Op>(operation_, slot_, performer);
+  }
+
+  typename Op::result_type await_resume()
+  {
+    if (handler_->template suspends<Op>()) return slot_.take();
+    return handler_->template perform<Op>(std::move(operation_));
+  }
 
 private:
   evidence<E> const* handler_;
   Op operation_;
+  [[no_unique_address]] result_slot<typename Op::result_type> slot_;
 };
 
-template<class E, class T, class EffSet>
-struct handled {
-  eff_impl<T, EffSet> computation;
-  evidence<E> const* handler;
+struct transfer_awaiter {
+  std::coroutine_handle<> target;
+
+  [[nodiscard]] bool await_ready() const noexcept { return false; }
+  [[nodiscard]] std::coroutine_handle<> await_suspend(std::coroutine_handle<>) const noexcept { return target; }
+  void await_resume() const noexcept {}
+};
+
+template<class H, class T>
+struct answer {
+  using type = T;
+  static constexpr bool mapped = false;
+};
+
+template<class H, class T>
+  requires requires(H& handler) { handler.on_return(std::declval<T>()); }
+struct answer<H, T> {
+  using type = decltype(std::declval<H&>().on_return(std::declval<T>()));
+  static constexpr bool mapped = true;
+};
+
+template<class H>
+  requires requires(H& handler) { handler.on_return(); }
+struct answer<H, void> {
+  using type = decltype(std::declval<H&>().on_return());
+  static constexpr bool mapped = true;
+};
+
+template<class E, class H, class Body>
+struct handled_result {};
+
+template<class E, class H, class T, class... Effs>
+struct handled_result<E, H, eff_impl<T, type_list<Effs...>>> {
+  using type = eff_impl<typename answer<H, T>::type, type_list_remove_t<type_list<Effs...>, E>>;
+};
+
+template<class E, class H, class T, class... Effs>
+class handler_node;
+
+template<class Node>
+struct step {
+  Node* node;
 };
 
 template<class T, class... Effs>
@@ -118,12 +169,11 @@ public:
       return typename eff_impl<U, type_list<Subs...>>::awaiter{std::move(sub)};
     }
 
-    template<class E, class U, class... Subs>
+    template<class E, class H, class U, class... Subs>
       requires ((std::same_as<Subs, E> || is_in_v<Subs, Effs...>) && ...)
-    [[nodiscard]] auto await_transform(handled<E, U, type_list<Subs...>>&& request) const noexcept
+    [[nodiscard]] transfer_awaiter await_transform(step<handler_node<E, H, U, Subs...>> const request) noexcept
     {
-      (request.computation.bind(this->template evidence_or<Subs>(request.handler)), ...);
-      return typename eff_impl<U, type_list<Subs...>>::awaiter{std::move(request.computation)};
+      return {request.node->attach(std::coroutine_handle<promise_type>::from_promise(*this), this->template evidence_or<Subs>(request.node->clauses())...)};
     }
 
     template<class Op>
@@ -136,6 +186,9 @@ public:
 
   private:
     friend eff_impl;
+
+    template<class E, class H, class U, class... Subs>
+    friend class handler_node;
 
     template<class Sub, class E>
     [[nodiscard]] evidence<Sub> const* evidence_or(evidence<E> const* const handler) const noexcept
@@ -171,6 +224,9 @@ private:
   template<class, class>
   friend class eff_impl;
 
+  template<class E, class H, class U, class... Subs>
+  friend class handler_node;
+
   template<class U>
   friend U yk::effectpp::run(detail::eff_impl<U, detail::type_list<>> computation);
 
@@ -203,7 +259,7 @@ private:
   std::coroutine_handle<promise_type> handle_;
 };
 
-// Must reach the coroutine as one parameter: separate parameter copies are destroyed in an unspecified order, and the
+// Must reach a coroutine as one parameter: separate parameter copies are destroyed in an unspecified order, and the
 // computation has to be destroyed before its handler.
 template<class H, class Body>
 struct installation {
@@ -212,13 +268,151 @@ struct installation {
 };
 
 template<class E, class H, class T, class... Effs>
-eff_impl<T, type_list_remove_t<type_list<Effs...>, E>> handle_installed(installation<H, eff_impl<T, type_list<Effs...>>> installed)
-{
-  evidence<E> const clauses{installed.handler};
-  co_return co_await handled<E, T, type_list<Effs...>>{std::move(installed.computation), &clauses};
-}
+class handler_node {
+public:
+  using body_type = eff_impl<T, type_list<Effs...>>;
+  using result_type = typename handled_result<E, H, body_type>::type;
+
+  static constexpr bool has_resumption_clause = has_resumption_clause_v<H, typename E::operations, result_type>;
+
+  handler_node(H&& handler, body_type&& body) noexcept(std::is_nothrow_move_constructible_v<H>)
+      : handler_(std::move(handler)), body_(std::move(body)), clauses_(make_evidence(this, std::type_identity<typename E::operations>{}))
+  {
+  }
+  handler_node(handler_node const&) = delete;
+  handler_node& operator=(handler_node const&) = delete;
+  ~handler_node() = default;
+
+  [[nodiscard]] static result_type start(body_type body, H handler)
+  {
+    return drive(share(*std::make_unique<handler_node>(std::move(handler), std::move(body)).release()));
+  }
+
+  [[nodiscard]] static result_type drive_in_frame(installation<H, body_type> installed)
+  {
+    handler_node node{std::move(installed.handler), std::move(installed.computation)};
+    co_await step<handler_node>{&node};
+    co_return node.finish();
+  }
+
+  [[nodiscard]] evidence<E> const* clauses() const noexcept { return &clauses_; }
+
+  // The body receives its evidence on the first call only: frames that already ran keep the pointers they were given.
+  [[nodiscard]] std::coroutine_handle<> attach(std::coroutine_handle<> const driver, evidence<Effs> const* const... evidence) noexcept
+  {
+    driver_ = driver;
+    body_.handle_.promise().continuation_ = driver;
+    if (!resume_point_) {
+      (body_.bind(evidence), ...);
+      resume_point_ = body_.handle_;
+    }
+    return resume_point_;
+  }
+
+private:
+  struct release {
+    void operator()(handler_node* const node) const noexcept
+    {
+      if (--node->owners_ == 0) delete node;
+    }
+  };
+
+  // Shares the handler, which a clause may use until the frame that called it ends. The body has one owner, the resumption.
+  using reference = std::unique_ptr<handler_node, release>;
+
+  [[nodiscard]] static reference share(handler_node& node) noexcept
+  {
+    ++node.owners_;
+    return reference{&node};
+  }
+
+  [[nodiscard]] static result_type drive(reference node)
+  {
+    co_await step<handler_node>{node.get()};
+    if (auto const clause = std::exchange(node->pending_, nullptr)) co_return co_await clause(share(*node));
+    co_return node->finish();
+  }
+
+  template<class... Ops>
+  [[nodiscard]] static evidence<E> make_evidence(handler_node* const self, std::type_identity<operation_list<Ops...>>) noexcept
+  {
+    return evidence<E>{self, make_clause<Ops>()...};
+  }
+
+  template<class Op>
+  [[nodiscard]] static clause<Op> make_clause() noexcept
+  {
+    using operation_result = typename Op::result_type;
+    if constexpr (resumption_clause<H, Op, result_type>) {
+      return {
+          .direct = nullptr,
+          .suspend = [](void* const context, Op& operation, result_slot<operation_result>& slot, std::coroutine_handle<> const performer) noexcept {
+            auto& node = *static_cast<handler_node*>(context);
+            node.operation_ = std::addressof(operation);
+            node.slot_ = &slot;
+            node.resume_point_ = performer;
+            node.pending_ = [](reference owner) -> result_type {
+              handler_node& node = *owner;
+              return std::invoke_r<result_type>(
+                  node.handler_, std::move(*static_cast<Op*>(node.operation_)),
+                  resumption_access::make<operation_result, result_type>(
+                      erase(std::move(owner)), &resume, *static_cast<result_slot<operation_result>*>(node.slot_)
+                  )
+              );
+            };
+            return node.driver_;
+          },
+      };
+    } else {
+      return {
+          .direct = [](void* const context, Op&& operation) -> operation_result {
+            return std::invoke_r<operation_result>(static_cast<handler_node*>(context)->handler_, std::move(operation));
+          },
+          .suspend = nullptr,
+      };
+    }
+  }
+
+  [[nodiscard]] static erased_owner erase(reference owner) noexcept
+  {
+    return erased_owner{owner.release(), [](void* const erased) {
+                          reference const node{static_cast<handler_node*>(erased)};
+                          body_type const aborted{std::move(node->body_)};
+                        }};
+  }
+
+  [[nodiscard]] static result_type resume(erased_owner owner) { return drive(reference{static_cast<handler_node*>(owner.release())}); }
+
+  typename answer<H, T>::type finish()
+  {
+    if constexpr (!answer<H, T>::mapped) {
+      return body_.handle_.promise().take();
+    } else if constexpr (std::is_void_v<T>) {
+      body_.handle_.promise().take();
+      return handler_.on_return();
+    } else {
+      return handler_.on_return(body_.handle_.promise().take());
+    }
+  }
+
+  H handler_;
+  body_type body_;
+  evidence<E> clauses_;
+  std::coroutine_handle<> driver_;
+  std::coroutine_handle<> resume_point_;
+  result_type (*pending_)(reference) = nullptr;
+  void* operation_ = nullptr;
+  void* slot_ = nullptr;
+  std::size_t owners_ = 0;
+};
 
 }  // namespace detail
+
+template<class H, class E, class Body>
+concept handler_for = std::move_constructible<H> && requires {
+  typename E::operations;
+  typename detail::handled_result<E, H, Body>::type;
+} && detail::handles_all_v<H, typename E::operations, typename detail::handled_result<E, H, Body>::type>;
 
 template<class T>
 T run(detail::eff_impl<T, detail::type_list<>> computation)
@@ -227,11 +421,18 @@ T run(detail::eff_impl<T, detail::type_list<>> computation)
   return computation.handle_.promise().take();
 }
 
-template<class E, class T, class... Effs, handler_for<E> H>
+template<class E, class T, class... Effs, handler_for<E, detail::eff_impl<T, detail::type_list<Effs...>>> H>
   requires detail::is_in_v<E, Effs...>
-detail::eff_impl<T, detail::type_list_remove_t<detail::type_list<Effs...>, E>> handle(detail::eff_impl<T, detail::type_list<Effs...>> computation, H handler)
+typename detail::handled_result<E, H, detail::eff_impl<T, detail::type_list<Effs...>>>::type handle(
+    detail::eff_impl<T, detail::type_list<Effs...>> computation, H handler
+)
 {
-  return detail::handle_installed<E>(detail::installation<H, detail::eff_impl<T, detail::type_list<Effs...>>>{std::move(handler), std::move(computation)});
+  using node = detail::handler_node<E, H, T, Effs...>;
+  if constexpr (node::has_resumption_clause) {
+    return node::start(std::move(computation), std::move(handler));
+  } else {
+    return node::drive_in_frame({std::move(handler), std::move(computation)});
+  }
 }
 
 }  // namespace yk::effectpp
