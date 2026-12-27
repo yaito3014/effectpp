@@ -2,5 +2,6 @@
 #define YK_EFFECTPP_HPP
 
 #include <yk/effectpp/eff.hpp>
+#include <yk/effectpp/effect.hpp>
 
 #endif  // YK_EFFECTPP_HPP

@@ -2,10 +2,13 @@
 #define YK_EFFECTPP_EFF_HPP
 
 #include <yk/effectpp/detail/type_list.hpp>
+#include <yk/effectpp/effect.hpp>
 
 #include <concepts>
 #include <coroutine>
 #include <exception>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 #include <variant>
 
@@ -64,6 +67,29 @@ private:
   std::exception_ptr exception_;
 };
 
+template<class E, class Op>
+class perform_awaiter {
+public:
+  perform_awaiter(evidence<E> const& handler, Op&& operation) noexcept(std::is_nothrow_move_constructible_v<Op>)
+      : handler_(&handler), operation_(std::move(operation))
+  {
+  }
+
+  [[nodiscard]] bool await_ready() const noexcept { return true; }
+  void await_suspend(std::coroutine_handle<>) const noexcept {}
+  typename Op::result_type await_resume() { return handler_->template perform<Op>(std::move(operation_)); }
+
+private:
+  evidence<E> const* handler_;
+  Op operation_;
+};
+
+template<class E, class T, class EffSet>
+struct handled {
+  eff_impl<T, EffSet> computation;
+  evidence<E> const* handler;
+};
+
 template<class T, class... Effs>
 class [[nodiscard]] eff_impl<T, type_list<Effs...>> {
   class awaiter;
@@ -88,13 +114,41 @@ public:
       requires (is_in_v<Subs, Effs...> && ...)
     [[nodiscard]] auto await_transform(eff_impl<U, type_list<Subs...>>&& sub) const noexcept
     {
+      (sub.bind(std::get<evidence<Subs> const*>(evidence_)), ...);
       return typename eff_impl<U, type_list<Subs...>>::awaiter{std::move(sub)};
+    }
+
+    template<class E, class U, class... Subs>
+      requires ((std::same_as<Subs, E> || is_in_v<Subs, Effs...>) && ...)
+    [[nodiscard]] auto await_transform(handled<E, U, type_list<Subs...>>&& request) const noexcept
+    {
+      (request.computation.bind(this->template evidence_or<Subs>(request.handler)), ...);
+      return typename eff_impl<U, type_list<Subs...>>::awaiter{std::move(request.computation)};
+    }
+
+    template<class Op>
+      requires requires { typename effect_of<Op, Effs...>::type; }
+    [[nodiscard]] auto yield_value(Op operation) const noexcept(std::is_nothrow_move_constructible_v<Op>)
+    {
+      using effect = typename effect_of<Op, Effs...>::type;
+      return perform_awaiter<effect, Op>{*std::get<evidence<effect> const*>(evidence_), std::move(operation)};
     }
 
   private:
     friend eff_impl;
 
+    template<class Sub, class E>
+    [[nodiscard]] evidence<Sub> const* evidence_or(evidence<E> const* const handler) const noexcept
+    {
+      if constexpr (std::same_as<Sub, E>) {
+        return handler;
+      } else {
+        return std::get<evidence<Sub> const*>(evidence_);
+      }
+    }
+
     std::coroutine_handle<> continuation_ = std::noop_coroutine();
+    std::tuple<evidence<Effs> const*...> evidence_{};
   };
 
   eff_impl(eff_impl&& other) noexcept : handle_(std::exchange(other.handle_, nullptr)) {}
@@ -140,6 +194,12 @@ private:
 
   explicit eff_impl(std::coroutine_handle<promise_type> handle) noexcept : handle_(handle) {}
 
+  template<class E>
+  void bind(evidence<E> const* const handler) const noexcept
+  {
+    std::get<evidence<E> const*>(handle_.promise().evidence_) = handler;
+  }
+
   std::coroutine_handle<promise_type> handle_;
 };
 
@@ -150,6 +210,14 @@ T run(detail::eff_impl<T, detail::type_list<>> computation)
 {
   computation.handle_.resume();
   return computation.handle_.promise().take();
+}
+
+template<class E, class T, class... Effs, handler_for<E> H>
+  requires detail::is_in_v<E, Effs...>
+detail::eff_impl<T, detail::type_list_remove_t<detail::type_list<Effs...>, E>> handle(detail::eff_impl<T, detail::type_list<Effs...>> computation, H handler)
+{
+  detail::evidence<E> const clauses{handler};
+  co_return co_await detail::handled<E, T, detail::type_list<Effs...>>{std::move(computation), &clauses};
 }
 
 }  // namespace yk::effectpp
