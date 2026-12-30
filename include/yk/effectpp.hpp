@@ -3,6 +3,7 @@
 
 #include <yk/effectpp/eff.hpp>
 #include <yk/effectpp/effect.hpp>
+#include <yk/effectpp/error.hpp>
 #include <yk/effectpp/resumption.hpp>
 #include <yk/effectpp/state.hpp>
 

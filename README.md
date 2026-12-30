@@ -56,9 +56,9 @@ target_link_libraries(my_target PRIVATE yk_effectpp::yk_effectpp)
 
 ## Quick start
 
-`state<S>` is the bundled effect. `co_yield` performs an operation and gives
-its result, `co_await` runs a sub-computation whose effects are a subset of
-the caller's, and `run` executes a computation that has no effects left.
+`state<S>` is a bundled effect. `co_yield` performs an operation and gives its
+result, `co_await` runs a sub-computation whose effects are a subset of the
+caller's, and `run` executes a computation that has no effects left.
 
 ```cpp
 #include <yk/effectpp.hpp>
@@ -90,6 +90,33 @@ int main()
 
 `state<int>::run(computation, initial)` handles the effect and returns a
 `state_result` with the value of the computation and the final state.
+
+## Errors
+
+`error<E>` is the other bundled effect. `raise` ends the computation, and
+`error<E>::run` gives a `std::expected` with either the value or the error.
+
+```cpp
+eff<int, error<std::string>> divide(int const a, int const b)
+{
+  if (b == 0) co_yield error<std::string>::raise{"division by zero"};
+  co_return a / b;
+}
+
+std::expected<int, std::string> const quotient = run(error<std::string>::run(divide(6, 3)));  // 2
+std::expected<int, std::string> const failed = run(error<std::string>::run(divide(6, 0)));    // "division by zero"
+```
+
+Errors of different types are different effects, so a computation lists each
+one it can raise and each is handled on its own. C++ exceptions are separate:
+they pass through `error<E>::run`.
+
+When a computation also uses `state<S>`, the order of the handlers decides
+what an error does to the state:
+
+- `state<S>::run(error<E>::run(computation), initial)` keeps the state as it
+  was when the error was raised.
+- `error<E>::run(state<S>::run(computation, initial))` discards it.
 
 ## Defining an effect and a handler
 
@@ -144,7 +171,8 @@ rest of the handled computation. It is move-only and can be resumed once.
 Destroying the resumption without resuming it destroys the computation, and
 the value of the clause becomes the result of `handle`. `on_return` maps the
 result of a computation that finishes normally, so that both paths give the
-same type.
+same type. `error<E>` is built this way; the handler here gives a
+`std::optional` instead.
 
 ```cpp
 struct failure {
