@@ -285,7 +285,7 @@ public:
 
   [[nodiscard]] static result_type start(body_type body, H handler)
   {
-    return drive(share(*std::make_unique<handler_node>(std::move(handler), std::move(body)).release()));
+    return drive(own(*std::make_unique<handler_node>(std::move(handler), std::move(body)).release()));
   }
 
   [[nodiscard]] static result_type drive_in_frame(installation<H, body_type> installed)
@@ -317,7 +317,7 @@ private:
     }
   };
 
-  // Shares the handler, which a clause may use until the frame that called it ends. The body has one owner, the resumption.
+  // Shares the handler, which a clause may use until the frame that called it ends.
   using reference = std::unique_ptr<handler_node, release>;
 
   [[nodiscard]] static reference share(handler_node& node) noexcept
@@ -326,10 +326,28 @@ private:
     return reference{&node};
   }
 
-  [[nodiscard]] static result_type drive(reference node)
+  struct abort_and_release {
+    void operator()(handler_node* const owned) const noexcept
+    {
+      reference const node{owned};
+      body_type const aborted{std::move(node->body_)};
+    }
+  };
+
+  // The one owner of the body: a resumption, or the computation that resuming it returned.
+  using body_owner = std::unique_ptr<handler_node, abort_and_release>;
+
+  [[nodiscard]] static body_owner own(handler_node& node) noexcept
   {
+    ++node.owners_;
+    return body_owner{&node};
+  }
+
+  [[nodiscard]] static result_type drive(body_owner body)
+  {
+    reference const node = share(*body);
     co_await step<handler_node>{node.get()};
-    if (auto const clause = std::exchange(node->pending_, nullptr)) co_return co_await clause(share(*node));
+    if (auto const clause = std::exchange(node->pending_, nullptr)) co_return co_await clause(std::move(body));
     co_return node->finish();
   }
 
@@ -351,7 +369,7 @@ private:
             node.operation_ = std::addressof(operation);
             node.slot_ = &slot;
             node.resume_point_ = performer;
-            node.pending_ = [](reference owner) -> result_type {
+            node.pending_ = [](body_owner owner) -> result_type {
               handler_node& node = *owner;
               return std::invoke_r<result_type>(
                   node.handler_, std::move(*static_cast<Op*>(node.operation_)),
@@ -373,15 +391,12 @@ private:
     }
   }
 
-  [[nodiscard]] static erased_owner erase(reference owner) noexcept
+  [[nodiscard]] static erased_owner erase(body_owner owner) noexcept
   {
-    return erased_owner{owner.release(), [](void* const erased) {
-                          reference const node{static_cast<handler_node*>(erased)};
-                          body_type const aborted{std::move(node->body_)};
-                        }};
+    return erased_owner{owner.release(), [](void* const erased) { abort_and_release{}(static_cast<handler_node*>(erased)); }};
   }
 
-  [[nodiscard]] static result_type resume(erased_owner owner) { return drive(reference{static_cast<handler_node*>(owner.release())}); }
+  [[nodiscard]] static result_type resume(erased_owner owner) { return drive(body_owner{static_cast<handler_node*>(owner.release())}); }
 
   typename answer<H, T>::type finish()
   {
@@ -400,7 +415,7 @@ private:
   evidence<E> clauses_;
   std::coroutine_handle<> driver_;
   std::coroutine_handle<> resume_point_;
-  result_type (*pending_)(reference) = nullptr;
+  result_type (*pending_)(body_owner) = nullptr;
   void* operation_ = nullptr;
   void* slot_ = nullptr;
   std::size_t owners_ = 0;

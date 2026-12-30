@@ -199,6 +199,19 @@ struct dropping_early {
   }
 };
 
+struct abandoning_resumed {
+  bool const* body_destroyed;
+
+  template<class C>
+  C operator()(failure::fail, resumption<void, C> k) const
+  {
+    {
+      auto const abandoned = std::move(k).resume();
+    }
+    co_return *body_destroyed ? 1 : 0;
+  }
+};
+
 eff<int, asker> ask_once() { co_return (co_yield asker::ask{}) + 1; }
 
 eff<int, asker> ask_twice()
@@ -293,6 +306,14 @@ TEST_CASE("the handler outlives a resumption dropped inside its clause")
   bool destroyed = false;
   bool reached_end = false;
   CHECK(run(handle<failure>(fail_holding(destroyed, reached_end), dropping_early{&destroyed})) == 1);
+}
+
+TEST_CASE("destroying a resumed computation that never ran aborts the computation")
+{
+  bool destroyed = false;
+  bool reached_end = false;
+  CHECK(run(handle<failure>(fail_holding(destroyed, reached_end), abandoning_resumed{&destroyed})) == 1);
+  CHECK_FALSE(reached_end);
 }
 
 TEST_CASE("an aborted computation destroys its handler")
