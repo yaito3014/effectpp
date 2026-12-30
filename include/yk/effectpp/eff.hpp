@@ -203,6 +203,21 @@ private:
   std::coroutine_handle<promise_type> handle_;
 };
 
+// Must reach the coroutine as one parameter: separate parameter copies are destroyed in an unspecified order, and the
+// computation has to be destroyed before its handler.
+template<class H, class Body>
+struct installation {
+  H handler;
+  Body computation;
+};
+
+template<class E, class H, class T, class... Effs>
+eff_impl<T, type_list_remove_t<type_list<Effs...>, E>> handle_installed(installation<H, eff_impl<T, type_list<Effs...>>> installed)
+{
+  evidence<E> const clauses{installed.handler};
+  co_return co_await handled<E, T, type_list<Effs...>>{std::move(installed.computation), &clauses};
+}
+
 }  // namespace detail
 
 template<class T>
@@ -216,8 +231,7 @@ template<class E, class T, class... Effs, handler_for<E> H>
   requires detail::is_in_v<E, Effs...>
 detail::eff_impl<T, detail::type_list_remove_t<detail::type_list<Effs...>, E>> handle(detail::eff_impl<T, detail::type_list<Effs...>> computation, H handler)
 {
-  detail::evidence<E> const clauses{handler};
-  co_return co_await detail::handled<E, T, detail::type_list<Effs...>>{std::move(computation), &clauses};
+  return detail::handle_installed<E>(detail::installation<H, detail::eff_impl<T, detail::type_list<Effs...>>>{std::move(handler), std::move(computation)});
 }
 
 }  // namespace yk::effectpp

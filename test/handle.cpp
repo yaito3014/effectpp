@@ -65,6 +65,27 @@ struct destruction_flag {
   void operator()(logger::info) const {}
 };
 
+struct destruction_recorder {
+  std::vector<std::string>* order;
+  std::string name;
+  destruction_recorder(std::vector<std::string>& order, std::string name) : order(&order), name(std::move(name)) {}
+  destruction_recorder(destruction_recorder&& other) noexcept : order(std::exchange(other.order, nullptr)), name(std::move(other.name)) {}
+  destruction_recorder(destruction_recorder const&) = delete;
+  destruction_recorder& operator=(destruction_recorder&&) = delete;
+  destruction_recorder& operator=(destruction_recorder const&) = delete;
+  ~destruction_recorder()
+  {
+    if (order != nullptr) order->push_back(name);
+  }
+};
+
+struct recording_logger : destruction_recorder {
+  using destruction_recorder::destruction_recorder;
+  void operator()(logger::info) const {}
+};
+
+eff<void, logger> hold(destruction_recorder) { co_return; }
+
 eff<int, counter> take_two()
 {
   int const first = co_yield counter::next{};
@@ -162,6 +183,15 @@ TEST_CASE("the handler lives until the handled computation is destroyed")
     run(std::move(computation));
   }
   CHECK(destroyed);
+}
+
+TEST_CASE("a handled computation that never runs is destroyed before its handler")
+{
+  std::vector<std::string> order;
+  {
+    auto const computation = handle<logger>(hold(destruction_recorder{order, "body"}), recording_logger{order, "handler"});
+  }
+  CHECK(order == std::vector<std::string>{"body", "handler"});
 }
 
 TEST_CASE("an exception propagates through handle")
