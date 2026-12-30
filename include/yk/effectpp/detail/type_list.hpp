@@ -131,6 +131,27 @@ struct type_list_unique<type_list<T, Ts...>, type_list<Us...>> : std::conditiona
 template<class TL>
 using type_list_unique_t = typename type_list_unique<TL>::type;
 
+template<class TL, class T>
+struct type_list_remove;
+
+template<class T>
+struct type_list_remove<type_list<>, T> {
+  using type = type_list<>;
+};
+
+template<class U, class... Us, class T>
+struct type_list_remove<type_list<U, Us...>, T> {
+  using type = type_list_prepend_t<U, typename type_list_remove<type_list<Us...>, T>::type>;
+};
+
+template<class T, class... Us>
+struct type_list_remove<type_list<T, Us...>, T> {
+  using type = typename type_list_remove<type_list<Us...>, T>::type;
+};
+
+template<class TL, class T>
+using type_list_remove_t = typename type_list_remove<TL, T>::type;
+
 template<class T, class U>
 struct type_order_less {
   static constexpr bool value = std::type_order<T, U>::value < 0;

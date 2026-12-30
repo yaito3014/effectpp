@@ -8,3 +8,5 @@ endfunction()
 
 yk_effectpp_add_test(type_list)
 yk_effectpp_add_test(eff)
+yk_effectpp_add_test(handle)
+yk_effectpp_add_test(state)

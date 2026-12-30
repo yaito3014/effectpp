@@ -162,3 +162,13 @@ TEST_CASE("type set")
           >
   );
 }
+
+TEST_CASE("type list remove")
+{
+  STATIC_REQUIRE(std::is_same_v<type_list_remove_t<type_list<>, int>, type_list<>>);
+  STATIC_REQUIRE(std::is_same_v<type_list_remove_t<type_list<int>, int>, type_list<>>);
+  STATIC_REQUIRE(std::is_same_v<type_list_remove_t<type_list<int>, long>, type_list<int>>);
+  STATIC_REQUIRE(std::is_same_v<type_list_remove_t<type_list<int, long, float>, int>, type_list<long, float>>);
+  STATIC_REQUIRE(std::is_same_v<type_list_remove_t<type_list<int, long, float>, long>, type_list<int, float>>);
+  STATIC_REQUIRE(std::is_same_v<type_list_remove_t<type_list<int, long, float>, float>, type_list<int, long>>);
+}
