@@ -25,7 +25,10 @@ on:
 
 jobs:
   test:
-    uses: yaito3014/cpp-ci/.github/workflows/cmake-test.yml@v0.4.2
+    uses: yaito3014/cpp-ci/.github/workflows/cmake-test.yml@feat/compiler-version-inputs
     with:
       cxx-versions: "[26]"
-      gcc: false
+      gcc-version: "16"
+      clang-version: "22"
+      ubuntu-version: "26.04"
+      msvc: false
