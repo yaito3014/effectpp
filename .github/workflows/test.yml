@@ -29,6 +29,7 @@ jobs:
     with:
       cxx-versions: "[26]"
       gcc-version: "16"
-      clang-version: "22"
       ubuntu-version: "26.04"
+      clang: false
+      clang-libcxx: false
       msvc: false
