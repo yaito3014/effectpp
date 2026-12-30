@@ -25,7 +25,7 @@ on:
 
 jobs:
   test:
-    uses: yaito3014/cpp-ci/.github/workflows/cmake-test.yml@feat/package-compiler
+    uses: yaito3014/cpp-ci/.github/workflows/cmake-test.yml@v0.4.4
     with:
       cxx-versions: "[26]"
       gcc-version: "16"
