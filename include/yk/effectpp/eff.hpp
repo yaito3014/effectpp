@@ -80,21 +80,22 @@ public:
 
   [[nodiscard]] bool await_ready() const noexcept { return !handler_->template suspends<Op>(); }
 
-  [[nodiscard]] std::coroutine_handle<> await_suspend(std::coroutine_handle<> const performer) noexcept
+  [[nodiscard]] std::coroutine_handle<> await_suspend(std::coroutine_handle<> const performer)
   {
-    return handler_->template suspend<Op>(operation_, slot_, performer);
+    return handler_->template suspend<Op>(operation_, suspension_, performer);
   }
 
   typename Op::result_type await_resume()
   {
-    if (handler_->template suspends<Op>()) return slot_.take();
+    if (suspension_.take != nullptr) return suspension_.take(suspension_.clause);
+    if (handler_->template suspends<Op>()) return suspension_.slot.take();
     return handler_->template perform<Op>(std::move(operation_));
   }
 
 private:
   evidence<E> const* handler_;
   Op operation_;
-  [[no_unique_address]] result_slot<typename Op::result_type> slot_;
+  suspension<typename Op::result_type> suspension_;
 };
 
 struct transfer_awaiter {
@@ -125,12 +126,73 @@ struct answer<H, void> {
   static constexpr bool mapped = true;
 };
 
+template<class Awaited, class R>
+struct awaited_row {};
+
+template<class U, class... Reqs, class R>
+  requires (std::is_void_v<R> ? std::is_void_v<U> : std::convertible_to<U, R>)
+struct awaited_row<eff_impl<U, type_list<Reqs...>>, R> {
+  using type = type_list<Reqs...>;
+};
+
+template<class H, class Op>
+concept awaitable_clause = std::invocable<H&, Op> && requires { typename awaited_row<std::invoke_result_t<H&, Op>, typename Op::result_type>::type; };
+
+template<class H, class Ops, class C>
+inline constexpr bool handles_all_v = false;
+
+template<class H, class... Ops, class C>
+inline constexpr bool handles_all_v<H, operation_list<Ops...>, C> =
+    ((resumption_clause<H, Ops, C> || awaitable_clause<H, Ops> || direct_clause<H, Ops>) && ...);
+
+template<class Declared>
+struct declared_effects {};
+
+template<class... Effs>
+struct declared_effects<effect_list<Effs...>> {
+  using type = type_list<Effs...>;
+};
+
+template<class H, class Ops>
+struct requirements {};
+
+template<class H>
+struct requirements<H, operation_list<>> {
+  using type = type_list<>;
+};
+
+template<class H>
+  requires requires { typename H::requirements; }
+struct requirements<H, operation_list<>> : declared_effects<typename H::requirements> {};
+
+template<class H, class Op, class... Ops>
+struct requirements<H, operation_list<Op, Ops...>> : requirements<H, operation_list<Ops...>> {};
+
+template<class H, class Op, class... Ops>
+  requires awaitable_clause<H, Op>
+struct requirements<H, operation_list<Op, Ops...>> {
+  using type = type_list_concat_t<
+      typename awaited_row<std::invoke_result_t<H&, Op>, typename Op::result_type>::type, typename requirements<H, operation_list<Ops...>>::type>;
+};
+
 template<class E, class H, class Body>
 struct handled_result {};
 
 template<class E, class H, class T, class... Effs>
+  requires requires { typename requirements<H, typename E::operations>::type; }
 struct handled_result<E, H, eff_impl<T, type_list<Effs...>>> {
-  using type = eff_impl<typename answer<H, T>::type, type_list_remove_t<type_list<Effs...>, E>>;
+  using row = type_list_sort_t<
+      type_list_unique_t<type_list_concat_t<type_list_remove_t<type_list<Effs...>, E>, typename requirements<H, typename E::operations>::type>>,
+      type_order_less>;
+  using type = eff_impl<typename answer<H, T>::type, row>;
+};
+
+template<class Row>
+struct evidence_tuple;
+
+template<class... Effs>
+struct evidence_tuple<type_list<Effs...>> {
+  using type = std::tuple<evidence<Effs> const*...>;
 };
 
 template<class E, class H, class T, class... Effs>
@@ -169,11 +231,11 @@ public:
       return typename eff_impl<U, type_list<Subs...>>::awaiter{std::move(sub)};
     }
 
-    template<class E, class H, class U, class... Subs>
-      requires ((std::same_as<Subs, E> || is_in_v<Subs, Effs...>) && ...)
-    [[nodiscard]] transfer_awaiter await_transform(step<handler_node<E, H, U, Subs...>> const request) noexcept
+    template<class Node>
+      requires std::same_as<typename Node::result_type, eff_impl>
+    [[nodiscard]] transfer_awaiter await_transform(step<Node> const request) noexcept
     {
-      return {request.node->attach(std::coroutine_handle<promise_type>::from_promise(*this), this->template evidence_or<Subs>(request.node->clauses())...)};
+      return {request.node->attach(std::coroutine_handle<promise_type>::from_promise(*this), evidence_)};
     }
 
     template<class Op>
@@ -189,16 +251,6 @@ public:
 
     template<class E, class H, class U, class... Subs>
     friend class handler_node;
-
-    template<class Sub, class E>
-    [[nodiscard]] evidence<Sub> const* evidence_or(evidence<E> const* const handler) const noexcept
-    {
-      if constexpr (std::same_as<Sub, E>) {
-        return handler;
-      } else {
-        return std::get<evidence<Sub> const*>(evidence_);
-      }
-    }
 
     std::coroutine_handle<> continuation_ = std::noop_coroutine();
     std::tuple<evidence<Effs> const*...> evidence_{};
@@ -272,6 +324,7 @@ class handler_node {
 public:
   using body_type = eff_impl<T, type_list<Effs...>>;
   using result_type = typename handled_result<E, H, body_type>::type;
+  using outer_evidence = typename evidence_tuple<typename handled_result<E, H, body_type>::row>::type;
 
   static constexpr bool has_resumption_clause = has_resumption_clause_v<H, typename E::operations, result_type>;
 
@@ -295,15 +348,14 @@ public:
     co_return node.finish();
   }
 
-  [[nodiscard]] evidence<E> const* clauses() const noexcept { return &clauses_; }
-
-  // The body receives its evidence on the first call only: frames that already ran keep the pointers they were given.
-  [[nodiscard]] std::coroutine_handle<> attach(std::coroutine_handle<> const driver, evidence<Effs> const* const... evidence) noexcept
+  // The evidence is taken on the first call only: frames that already ran keep the pointers they were given.
+  [[nodiscard]] std::coroutine_handle<> attach(std::coroutine_handle<> const driver, outer_evidence const& outer) noexcept
   {
     driver_ = driver;
     body_.handle_.promise().continuation_ = driver;
     if (!resume_point_) {
-      (body_.bind(evidence), ...);
+      outer_ = outer;
+      (body_.bind(this->template evidence_for<Effs>()), ...);
       resume_point_ = body_.handle_;
     }
     return resume_point_;
@@ -364,10 +416,10 @@ private:
     if constexpr (resumption_clause<H, Op, result_type>) {
       return {
           .direct = nullptr,
-          .suspend = [](void* const context, Op& operation, result_slot<operation_result>& slot, std::coroutine_handle<> const performer) noexcept {
+          .suspend = [](void* const context, Op& operation, suspension<operation_result>& state, std::coroutine_handle<> const performer) {
             auto& node = *static_cast<handler_node*>(context);
             node.operation_ = std::addressof(operation);
-            node.slot_ = &slot;
+            node.slot_ = &state.slot;
             node.resume_point_ = performer;
             node.pending_ = [](body_owner owner) -> result_type {
               handler_node& node = *owner;
@@ -381,6 +433,14 @@ private:
             return node.driver_;
           },
       };
+    } else if constexpr (awaitable_clause<H, Op>) {
+      return {
+          .direct = nullptr,
+          .suspend = [](void* const context, Op& operation, suspension<operation_result>& state, std::coroutine_handle<> const performer) {
+            auto& node = *static_cast<handler_node*>(context);
+            return node.await_clause(std::invoke(node.handler_, std::move(operation)), state, performer);
+          },
+      };
     } else {
       return {
           .direct = [](void* const context, Op&& operation) -> operation_result {
@@ -389,6 +449,30 @@ private:
           .suspend = nullptr,
       };
     }
+  }
+
+  template<class Sub>
+  [[nodiscard]] evidence<Sub> const* evidence_for() const noexcept
+  {
+    if constexpr (std::same_as<Sub, E>) {
+      return &clauses_;
+    } else {
+      return std::get<evidence<Sub> const*>(outer_);
+    }
+  }
+
+  template<class U, class... Reqs, class R>
+  [[nodiscard]] std::coroutine_handle<> await_clause(
+      eff_impl<U, type_list<Reqs...>> computation, suspension<R>& state, std::coroutine_handle<> const performer
+  ) const noexcept
+  {
+    (computation.bind(std::get<evidence<Reqs> const*>(outer_)), ...);
+    computation.handle_.promise().continuation_ = performer;
+    state.take = [](std::coroutine_handle<> const frame) -> R {
+      return std::coroutine_handle<typename eff_impl<U, type_list<Reqs...>>::promise_type>::from_address(frame.address()).promise().take();
+    };
+    state.clause = std::exchange(computation.handle_, nullptr);
+    return state.clause;
   }
 
   [[nodiscard]] static erased_owner erase(body_owner owner) noexcept
@@ -413,6 +497,7 @@ private:
   H handler_;
   body_type body_;
   evidence<E> clauses_;
+  outer_evidence outer_{};
   std::coroutine_handle<> driver_;
   std::coroutine_handle<> resume_point_;
   result_type (*pending_)(body_owner) = nullptr;

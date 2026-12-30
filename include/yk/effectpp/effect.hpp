@@ -14,6 +14,9 @@ namespace yk::effectpp {
 template<class... Ops>
 struct operation_list {};
 
+template<class... Effs>
+struct effect_list {};
+
 namespace detail {
 
 template<class Ops, class Op>
@@ -44,22 +47,32 @@ template<class H, class Op, class C>
 concept resumption_clause = std::is_invocable_r_v<C, H&, Op, resumption<typename Op::result_type, C>>;
 
 template<class H, class Ops, class C>
-inline constexpr bool handles_all_v = false;
-
-template<class H, class... Ops, class C>
-inline constexpr bool handles_all_v<H, operation_list<Ops...>, C> = ((resumption_clause<H, Ops, C> || direct_clause<H, Ops>) && ...);
-
-template<class H, class Ops, class C>
 inline constexpr bool has_resumption_clause_v = false;
 
 template<class H, class... Ops, class C>
 inline constexpr bool has_resumption_clause_v<H, operation_list<Ops...>, C> = (resumption_clause<H, Ops, C> || ...);
 
+// What a suspended perform site waits for: a value put in the slot by a resumption, or the result of an awaited clause.
+template<class R>
+struct suspension {
+  suspension() = default;
+  suspension(suspension const&) = delete;
+  suspension& operator=(suspension const&) = delete;
+  ~suspension()
+  {
+    if (clause) clause.destroy();
+  }
+
+  [[no_unique_address]] result_slot<R> slot;
+  std::coroutine_handle<> clause;
+  R (*take)(std::coroutine_handle<>) = nullptr;
+};
+
 // Exactly one of the two pointers is set.
 template<class Op>
 struct clause {
   typename Op::result_type (*direct)(void*, Op&&);
-  std::coroutine_handle<> (*suspend)(void*, Op&, result_slot<typename Op::result_type>&, std::coroutine_handle<>) noexcept;
+  std::coroutine_handle<> (*suspend)(void*, Op&, suspension<typename Op::result_type>&, std::coroutine_handle<>);
 };
 
 template<class Ops>
@@ -84,10 +97,10 @@ public:
 
   template<class Op>
   [[nodiscard]] std::coroutine_handle<> suspend(
-      std::type_identity_t<Op>& operation, result_slot<typename Op::result_type>& slot, std::coroutine_handle<> const performer
-  ) const noexcept
+      std::type_identity_t<Op>& operation, suspension<typename Op::result_type>& state, std::coroutine_handle<> const performer
+  ) const
   {
-    return std::get<clause<Op>>(clauses_).suspend(context_, operation, slot, performer);
+    return std::get<clause<Op>>(clauses_).suspend(context_, operation, state, performer);
   }
 
 private:
