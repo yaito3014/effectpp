@@ -2,10 +2,9 @@
 #define YK_EFFECTPP_EFFECT_HPP
 
 #include <yk/effectpp/detail/type_list.hpp>
+#include <yk/effectpp/resumption.hpp>
 
-#include <concepts>
-#include <functional>
-#include <memory>
+#include <coroutine>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -14,19 +13,6 @@ namespace yk::effectpp {
 
 template<class... Ops>
 struct operation_list {};
-
-namespace detail {
-
-template<class H, class Ops>
-inline constexpr bool handles_all_v = false;
-
-template<class H, class... Ops>
-inline constexpr bool handles_all_v<H, operation_list<Ops...>> = (std::is_invocable_r_v<typename Ops::result_type, H&, Ops> && ...);
-
-}  // namespace detail
-
-template<class H, class E>
-concept handler_for = std::move_constructible<H> && requires { typename E::operations; } && detail::handles_all_v<H, typename E::operations>;
 
 namespace detail {
 
@@ -51,8 +37,30 @@ struct effect_of<Op, E, Effs...> {
   using type = E;
 };
 
+template<class H, class Op>
+concept direct_clause = std::is_invocable_r_v<typename Op::result_type, H&, Op>;
+
+template<class H, class Op, class C>
+concept resumption_clause = std::is_invocable_r_v<C, H&, Op, resumption<typename Op::result_type, C>>;
+
+template<class H, class Ops, class C>
+inline constexpr bool handles_all_v = false;
+
+template<class H, class... Ops, class C>
+inline constexpr bool handles_all_v<H, operation_list<Ops...>, C> = ((resumption_clause<H, Ops, C> || direct_clause<H, Ops>) && ...);
+
+template<class H, class Ops, class C>
+inline constexpr bool has_resumption_clause_v = false;
+
+template<class H, class... Ops, class C>
+inline constexpr bool has_resumption_clause_v<H, operation_list<Ops...>, C> = (resumption_clause<H, Ops, C> || ...);
+
+// Exactly one of the two pointers is set.
 template<class Op>
-using clause_pointer = typename Op::result_type (*)(void*, Op&&);
+struct clause {
+  typename Op::result_type (*direct)(void*, Op&&);
+  std::coroutine_handle<> (*suspend)(void*, Op&, result_slot<typename Op::result_type>&, std::coroutine_handle<>) noexcept;
+};
 
 template<class Ops>
 class clause_table;
@@ -60,23 +68,31 @@ class clause_table;
 template<class... Ops>
 class clause_table<operation_list<Ops...>> {
 public:
-  template<class H>
-  explicit clause_table(H& handler) noexcept
-      : handler_(std::addressof(handler)), clauses_{[](void* const erased, Ops&& operation) -> typename Ops::result_type {
-          return std::invoke_r<typename Ops::result_type>(*static_cast<H*>(erased), std::move(operation));
-        }...}
+  explicit clause_table(void* const context, clause<Ops> const&... clauses) noexcept : context_(context), clauses_{clauses...} {}
+
+  template<class Op>
+  [[nodiscard]] bool suspends() const noexcept
   {
+    return std::get<clause<Op>>(clauses_).suspend != nullptr;
   }
 
   template<class Op>
   typename Op::result_type perform(std::type_identity_t<Op>&& operation) const
   {
-    return std::get<clause_pointer<Op>>(clauses_)(handler_, std::move(operation));
+    return std::get<clause<Op>>(clauses_).direct(context_, std::move(operation));
+  }
+
+  template<class Op>
+  [[nodiscard]] std::coroutine_handle<> suspend(
+      std::type_identity_t<Op>& operation, result_slot<typename Op::result_type>& slot, std::coroutine_handle<> const performer
+  ) const noexcept
+  {
+    return std::get<clause<Op>>(clauses_).suspend(context_, operation, slot, performer);
   }
 
 private:
-  void* handler_;
-  std::tuple<clause_pointer<Ops>...> clauses_;
+  void* context_;
+  std::tuple<clause<Ops>...> clauses_;
 };
 
 // Must stay a class of its own: a row entry that declares no operations still needs evidence<E> const* to be a valid type.

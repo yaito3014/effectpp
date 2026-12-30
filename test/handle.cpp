@@ -212,12 +212,12 @@ TEST_CASE("co_yield accepts only operations of the effects in the row")
 
 TEST_CASE("handle requires the effect in the row and a handler for every operation")
 {
-  STATIC_REQUIRE(handler_for<counting, counter>);
-  STATIC_REQUIRE(handler_for<std::reference_wrapper<counting>, counter>);
-  STATIC_REQUIRE_FALSE(handler_for<only_next, counter>);
-  STATIC_REQUIRE_FALSE(handler_for<wrong_result, counter>);
-  STATIC_REQUIRE_FALSE(handler_for<counting, logger>);
-  STATIC_REQUIRE_FALSE(handler_for<counting, int>);
+  STATIC_REQUIRE(handler_for<counting, counter, eff<int, counter>>);
+  STATIC_REQUIRE(handler_for<std::reference_wrapper<counting>, counter, eff<int, counter>>);
+  STATIC_REQUIRE_FALSE(handler_for<only_next, counter, eff<int, counter>>);
+  STATIC_REQUIRE_FALSE(handler_for<wrong_result, counter, eff<int, counter>>);
+  STATIC_REQUIRE_FALSE(handler_for<counting, logger, eff<int, logger>>);
+  STATIC_REQUIRE_FALSE(handler_for<counting, int, eff<int>>);
 
   STATIC_REQUIRE(can_handle<counter, eff<int, counter>, counting>);
   STATIC_REQUIRE_FALSE(can_handle<counter, eff<int, counter>, only_next>);
