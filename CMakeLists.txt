@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.24)
 
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    if(NOT DEFINED CMAKE_PROJECT_TOP_LEVEL_INCLUDES)
+        set(CMAKE_PROJECT_TOP_LEVEL_INCLUDES
+            "${CMAKE_CURRENT_LIST_DIR}/cmake/dependencies.cmake"
+        )
+    endif()
+endif()
+
 project(yk_effectpp VERSION 0.1.0 LANGUAGES CXX)
 
 add_library(yk_effectpp INTERFACE)
