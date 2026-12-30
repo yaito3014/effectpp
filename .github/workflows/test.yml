@@ -25,11 +25,15 @@ on:
 
 jobs:
   test:
-    uses: yaito3014/cpp-ci/.github/workflows/cmake-test.yml@v0.4.3
+    uses: yaito3014/cpp-ci/.github/workflows/cmake-test.yml@feat/package-compiler
     with:
       cxx-versions: "[26]"
       gcc-version: "16"
       ubuntu-version: "26.04"
+      package-test: test/package/run.cmake
+      package-compiler: gcc
+      # 3.31 reads the config package, 4.3 is the first to read CPS.
+      package-cmake-versions: '["3.31.6", "4.3.4", "4.5.1"]'
       clang: false
       clang-libcxx: false
       msvc: false
